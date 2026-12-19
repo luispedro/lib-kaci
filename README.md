@@ -127,7 +127,7 @@ with Kaci('src/libkaci.so', 'examples/ref/ref_k11_link20/ref.bin') as k:
     failures = k.run({'results/a.json': 'genomes/a.fna.gz'}, threads=8)   # {} if all succeeded
 print(summarize(load_result('results/a.json')))   # code, TGA call and evidence, other reassigned codons
 ```
-The library keeps its state in global variables, so only one `Kaci` can be open per process at a time. Loading the full reference takes minutes, so process genomes in batches. To test the driver: `pytest test_kaci_run.py`, which needs a C compiler and zlib but no downloads.
+The library keeps its state in global variables, so only one `Kaci` can be open per process at a time. The published reference (k=11, 154 million k-mers) takes about 40 s to load and needs 15 GB of memory, so process genomes in batches: after loading, a bacterial genome takes about 30 s of CPU time. To test the driver: `pytest test_kaci_run.py`, which needs a C compiler and zlib but no downloads.
 
 # Acknowledgments
 This project was made possible by a [very fast hash table C library](https://github.com/attractivechaos/khashl)

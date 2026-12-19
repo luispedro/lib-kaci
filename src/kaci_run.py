@@ -28,8 +28,9 @@ in queries only by printing them (and writing no output). This driver:
 - reads the code from a result as the paper does (`summary`).
 
 The C library keeps its state (reference, settings) in globals, so one
-`Kaci` can be open per process. Loading the published reference takes
-minutes and several GB of memory: process genomes in batches.
+`Kaci` can be open per process. The published reference (k=11, 154 M
+k-mers) takes about 40 s to load and 15 GB of memory: process genomes in
+batches.
 
 CLI:
 

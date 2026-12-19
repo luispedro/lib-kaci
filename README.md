@@ -101,6 +101,34 @@ python3 tests.py
 **Note:** the last test needs [seqkit](https://bioinf.shenwei.me/seqkit/)
 
 
+# Command-line driver (kaci_run.py)
+`src/kaci_run.py` runs KACI on genomes from the command line or from Python. It needs only the Python standard library and does not change the C library: its output is the JSON written by `process_query`, identical to that of the batch mode. It also checks for errors, which the C library only prints or does not catch:
+* it checks that the binary reference file is well formed before loading it, and takes the k-mer size from it;
+* it declares the C functions' argument types and checks their return codes;
+* it checks that each genome is a readable FASTA file (gzipped or not);
+* it names each output after the path you give, not after the input's file name (two `genome.fna` from different directories would otherwise overwrite each other), and is not limited by the 256-character path buffers;
+* it reports, by name, each genome for which no valid output was written, and exits with status 1;
+* it processes genomes in parallel threads that share one loaded reference;
+* it reads the genetic code from a result with the thresholds of `examples/2_evaluate_results.py`.
+
+Build the library (`make libkaci` or `python3 src/kaci_run.py build`), then:
+```
+python3 src/kaci_run.py check-ref examples/ref/ref_k11_link20/ref.bin
+python3 src/kaci_run.py run --ref examples/ref/ref_k11_link20/ref.bin --threads 8 \
+    genomes/a.fna.gz results/a.json  genomes/b.fna results/b.json
+python3 src/kaci_run.py summary results/*.json
+```
+Genome and output paths come in pairs; a file of tab-separated pairs can be given with `--pairs`. By default the query uses the translation table of `examples/1_batch_process_genomes.py`, where stop codons are read as placeholder amino acids, so that k-mers span stop codons and those codons get decoding probabilities too; `--table` sets another. `--kmers` also writes the table of contributing k-mers.
+
+From Python:
+```
+from src.kaci_run import Kaci, load_result, summarize
+with Kaci('src/libkaci.so', 'examples/ref/ref_k11_link20/ref.bin') as k:
+    failures = k.run({'results/a.json': 'genomes/a.fna.gz'}, threads=8)   # {} if all succeeded
+print(summarize(load_result('results/a.json')))   # code, TGA call and evidence, other reassigned codons
+```
+The library keeps its state in global variables, so only one `Kaci` can be open per process at a time. Loading the full reference takes minutes, so process genomes in batches. To test the driver: `pytest test_kaci_run.py`, which needs a C compiler and zlib but no downloads.
+
 # Acknowledgments
 This project was made possible by a [very fast hash table C library](https://github.com/attractivechaos/khashl)
 

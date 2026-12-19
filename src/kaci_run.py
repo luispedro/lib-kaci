@@ -267,8 +267,9 @@ class Kaci:
         """Process genomes: ``jobs`` maps each output path (JSON) to its
         genome (FASTA, gzipped or not). Writes each output atomically and, with
         ``kmers``, kaci's table of contributing k-mers beside it
-        (`<output stem>.kmers.csv`; large). Returns {output: error message}
-        for the genomes that failed (empty if none); the others are written."""
+        (`<output stem>.kmers.csv`; large), as soon as its genome is done.
+        Returns {output: error message} for the genomes that failed (empty if
+        none); the others are written."""
         if self.lib is None:
             raise KaciError('Kaci is closed')
         jobs = {Path(o): Path(g) for o, g in jobs.items()}
@@ -294,24 +295,27 @@ class Kaci:
                 names[out] = name
 
             def one(out):
-                self.lib.process_query(str(names[out]).encode())
-
-            with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
-                list(pool.map(one, names))
-            self._libc.fflush(None)   # kaci's own messages (stdout)
-            for out, name in names.items():
+                """Process one genome; its result goes in place as soon as it
+                is done, so a batch cut short keeps what it finished."""
+                name = names[out]
+                self.lib.process_query(str(name).encode())
                 res = name.with_suffix('.json')
                 if not res.exists():
-                    failures[out] = f'{jobs[out]}: kaci wrote no output (its error, if any, is on stdout)'
-                    continue
+                    return f'{jobs[out]}: kaci wrote no output (its error, if any, is on stdout)'
                 try:
                     load_result(res)
                 except KaciError as e:
-                    failures[out] = f'{jobs[out]}: {e}'
-                    continue
+                    return f'{jobs[out]}: {e}'
                 if kmers:
                     _move(name.with_name(name.stem + '_kmers.csv'), out.with_suffix('.kmers.csv'))
                 _move(res, out)
+                return None
+
+            with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
+                for out, err in zip(names, pool.map(one, names)):
+                    if err is not None:
+                        failures[out] = err
+            self._libc.fflush(None)   # kaci's own messages (stdout)
         finally:
             self.lib.set_report_query_details(0)
             shutil.rmtree(work, ignore_errors=True)

@@ -121,6 +121,31 @@ def _toy_ref(path: Path) -> None:
     _write_ref(path, 3, {f'{f}?L': (n + 1, {'W': 0.0}) for n, f in enumerate(FLANKS)})
 
 
+def _toy_families(path: Path) -> None:
+    path.write_text(''.join(f'F{f},{n + 1},3\n' for n, f in enumerate(FLANKS)) + 'Skipped,-1,0\n')
+
+
+def test_filter_ref(tmp_path):
+    ref = tmp_path / 'ref.bin'
+    _write_ref(ref, 3, {f'{f}?L': (n + 1, {'W': 0.0}) for n, f in enumerate(FLANKS)}, block=3)
+    _toy_families(tmp_path / 'families.txt')
+    assert kaci_run.read_families(tmp_path / 'families.txt')['FA'] == 2
+    # nothing excluded: same bytes
+    r = kaci_run.filter_ref(ref, tmp_path / 'families.txt', set(), tmp_path / 'same.bin')
+    assert r['kmers_removed'] == 0 and (tmp_path / 'same.bin').read_bytes() == ref.read_bytes()
+    # one family of the first block: blocks re-cut to the input's size (3, then 0 left)
+    (tmp_path / 'x.txt').write_text('# comment\nFA\n\nNotThere\nSkipped\n')
+    names = kaci_run.read_names([tmp_path / 'x.txt'])
+    assert names == {'FA', 'NotThere', 'Skipped'}
+    r = kaci_run.filter_ref(ref, tmp_path / 'families.txt', names, tmp_path / 'f.bin')
+    assert r == {'kmers_kept': 3, 'kmers_removed': 1, 'families_excluded': 1, 'names_not_found': ['NotThere']}
+    assert kaci_run.check_ref(tmp_path / 'f.bin') == (3, 3)
+    raw = (tmp_path / 'f.bin').read_bytes()
+    assert struct.unpack('<i', raw[4:8])[0] == 3 and len(raw) == 8 + 3 * (8 + 8 + 40)
+    keys = struct.unpack('<3Q', raw[8:32])
+    assert keys == tuple(_kmer(f'{f}?L') for f in 'KDE')
+
+
 def test_check_ref(tmp_path):
     p = tmp_path / 'ref.bin'
     _toy_ref(p)
@@ -213,6 +238,14 @@ def test_one_per_process(toy, monkeypatch):
     with kaci_run.Kaci(lib, d / 'ref.bin', max_query_count=1) as k:
         assert not k.run({d / 'api1.json': d / 'g.fna'})
     assert kaci_run.load_result(d / 'api1.json')['TGA']['n_'] == len(FLANKS)
+    # a filtered reference loads and scores only the families left
+    _toy_families(d / 'families.txt')
+    (d / 'x.txt').write_text('FA\nFD\n')
+    kaci_run.filter_ref(d / 'ref.bin', d / 'families.txt', kaci_run.read_names([d / 'x.txt']), d / 'f.bin')
+    with kaci_run.Kaci(lib, d / 'f.bin') as k:
+        assert k.ref_size == 2
+        assert not k.run({d / 'filtered.json': d / 'g.fna'})
+    assert kaci_run.load_result(d / 'filtered.json')['TGA']['n_'] == 2 * 2
     with pytest.raises(KaciError, match='Translation table'):
         kaci_run.Kaci(lib, d / 'ref.bin', table='X' * 64)
     shutil.rmtree(d / 'many', ignore_errors=True)

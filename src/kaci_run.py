@@ -25,7 +25,12 @@ in queries only by printing them (and writing no output). This driver:
   (ctypes releases the GIL), instead of the batch mode, whose dispatcher
   busy-waits;
 - validates each JSON (64 codons, 21 probabilities summing to 1, counts);
-- reads the code from a result as the paper does (`summary`).
+- reads the code from a result as the paper does (`summary`);
+- optionally (`filter-ref`), writes a copy of the reference without some
+  families, such as those Codetta leaves out by default (mitochondrial,
+  mobile-element, viral, selenocysteine and pyrrolysine proteins): genes
+  that may follow another code than the genome's. A mitochondrial contig in
+  a bacterial bin, for instance, otherwise reads TGA as W.
 
 The C library keeps its state (reference, settings) in globals, so one
 `Kaci` can be open per process. The published reference (k=11, 154 M
@@ -36,6 +41,7 @@ CLI:
 
     python src/kaci_run.py build [--src SRC_DIR] [--out LIB.so] [--cc CC] [--prefix PREFIX]
     python src/kaci_run.py check-ref REF.bin
+    python src/kaci_run.py filter-ref --ref REF.bin --families families.txt --exclude NAMES [...] --out OUT.bin
     python src/kaci_run.py run [--lib LIB.so] --ref REF.bin [--threads N] [--max-query-count N]
                                [--table TABLE] [--kmers] [--pairs FILE] [GENOME OUTPUT ...]
     python src/kaci_run.py summary OUTPUT.json [...]
@@ -157,6 +163,95 @@ def check_ref(path: Path) -> tuple[int, int]:
                 raise KaciError(f'{path}: truncated (block at byte {pos - 4 - block * _ENTRY} runs past the end)')
             n += block
     return k, n
+
+
+def read_families(path: Path) -> dict[str, int]:
+    """build_ref's family list (`families.txt`: name, number, k-mers added;
+    number -1 for families skipped): {name: number}."""
+    out = {}
+    for line in Path(path).read_text().splitlines():
+        if line.strip():
+            name, number, _ = line.rsplit(',', 2)
+            out[name] = int(number)
+    return out
+
+
+def read_names(paths) -> set[str]:
+    """Family names, one per line (blank lines and '#' comments ignored), from
+    one or more files, such as Codetta's resources/*_pfams.txt."""
+    names = set()
+    for p in paths:
+        for line in Path(p).read_text().splitlines():
+            line = line.split('#', 1)[0].strip()
+            if line:
+                names.add(line)
+    return names
+
+
+def filter_ref(ref: Path, families: Path, exclude: set[str], out: Path) -> dict:
+    """Write a copy of the binary reference ``ref`` without the k-mers of the
+    families named in ``exclude`` (names as in ``families``, the
+    `families.txt` written with the reference). Use it to leave out families
+    whose genes may follow another code than the genome's: mitochondrial genes
+    (a mitochondrial contig in a bacterial bin reads TGA as W), mobile elements,
+    viruses, selenoproteins (TGA read as selenocysteine). Blocks keep the
+    input's block size, which kaci's loader requires of the first block.
+    Written atomically; returns counts (k-mers kept and removed, families
+    excluded, names not found in ``families``)."""
+    ref, out = Path(ref), Path(out)
+    k, n_in = check_ref(ref)
+    fams = read_families(families)
+    numbers = {fams[x] for x in exclude if x in fams and fams[x] > 0}
+    missing = sorted(x for x in exclude if x not in fams)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + f'.tmp{os.getpid()}')
+    kept = 0
+    pend_k, pend_f, pend_p = bytearray(), bytearray(), bytearray()
+
+    def flush(fo, n):
+        nonlocal pend_k, pend_f, pend_p
+        fo.write(struct.pack('<i', n))
+        fo.write(pend_k[:8 * n]); fo.write(pend_f[:8 * n]); fo.write(pend_p[:40 * n])
+        del pend_k[:8 * n], pend_f[:8 * n], pend_p[:40 * n]
+
+    try:
+        with open(ref, 'rb') as fi, open(tmp, 'wb') as fo:
+            fo.write(fi.read(4))
+            first = None
+            while True:
+                head = fi.read(4)
+                if not head:
+                    break
+                block, = struct.unpack('<i', head)
+                first = first or block
+                keys, fam, probs = fi.read(8 * block), fi.read(8 * block), fi.read(40 * block)
+                famv = memoryview(fam).cast('Q')
+                drop = [i for i, f in enumerate(famv) if f in numbers] if numbers else []
+                if not drop:
+                    pend_k += keys; pend_f += fam; pend_p += probs
+                else:
+                    start = 0
+                    for i in drop + [block]:
+                        if i > start:
+                            pend_k += keys[8 * start:8 * i]
+                            pend_f += fam[8 * start:8 * i]
+                            pend_p += probs[40 * start:40 * i]
+                        start = i + 1
+                while len(pend_f) // 8 >= first:
+                    flush(fo, first)
+                    kept += first
+            rest = len(pend_f) // 8
+            if rest:
+                flush(fo, rest)
+                kept += rest
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    if check_ref(out) != (k, kept):
+        raise KaciError(f'{out}: filtered reference does not check')
+    return {'kmers_kept': kept, 'kmers_removed': n_in - kept, 'families_excluded': len(numbers),
+            'names_not_found': missing}
 
 
 # --- the library ----------------------------------------------------------
@@ -425,6 +520,12 @@ def main(argv=None):
     b.add_argument('--prefix', type=Path, help='compile against this prefix\'s zlib (e.g. $CONDA_PREFIX)')
     c = sub.add_parser('check-ref', help='check a binary reference')
     c.add_argument('ref', type=Path)
+    fr = sub.add_parser('filter-ref', help='copy a reference without some families')
+    fr.add_argument('--ref', type=Path, required=True)
+    fr.add_argument('--families', type=Path, required=True, help="the reference's families.txt")
+    fr.add_argument('--exclude', type=Path, nargs='+', required=True,
+                    help='files of family names to leave out, one per line')
+    fr.add_argument('--out', type=Path, required=True)
     r = sub.add_parser('run', help='process genomes')
     r.add_argument('--lib', type=Path, default=DEFAULT_LIB, help=f'default: {DEFAULT_LIB.name} beside this script')
     r.add_argument('--ref', type=Path, required=True)
@@ -446,6 +547,12 @@ def main(argv=None):
         elif a.cmd == 'check-ref':
             k, n = check_ref(a.ref)
             print(f'k={k}\tkmers={n}')
+        elif a.cmd == 'filter-ref':
+            r = filter_ref(a.ref, a.families, read_names(a.exclude), a.out)
+            print(f"kept {r['kmers_kept']} k-mers, removed {r['kmers_removed']} of {r['families_excluded']} families")
+            if r['names_not_found']:
+                print(f"{len(r['names_not_found'])} names not in {a.families}: {' '.join(r['names_not_found'])}",
+                      file=sys.stderr)
         elif a.cmd == 'run':
             jobs = _pairs(a)
             t0 = time.monotonic()

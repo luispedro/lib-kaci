@@ -120,6 +120,14 @@ python3 src/kaci_run.py summary results/*.json
 ```
 Genome and output paths come in pairs; a file of tab-separated pairs can be given with `--pairs`. By default the query uses the translation table of `examples/1_batch_process_genomes.py`, where stop codons are read as placeholder amino acids, so that k-mers span stop codons and those codons get decoding probabilities too; `--table` sets another. `--kmers` also writes the table of contributing k-mers.
 
+Optionally, `filter-ref` writes a copy of the reference without the k-mers of some families: those whose genes may follow another code than the genome's. In metagenome-assembled genomes in particular, a contaminating mitochondrial contig reads TGA as W, and can be enough to call TGA as W for the whole bin. [Codetta](https://github.com/kshulgina/codetta) leaves out such families by default and lists them by name in its `resources/` directory (mitochondrial, transposon, viral, selenocysteine and pyrrolysine proteins):
+```
+python3 src/kaci_run.py filter-ref --ref examples/ref/ref_k11_link20/ref.bin \
+    --families examples/ref/ref_k11_link20/families.txt \
+    --exclude codetta/resources/{mito,transposon,viral,selenocysteine,pyrrolysine}_pfams.txt codetta/resources/bad_pfams.txt \
+    --out ref_filtered.bin
+```
+
 From Python:
 ```
 from src.kaci_run import Kaci, load_result, summarize
